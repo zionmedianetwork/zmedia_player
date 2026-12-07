@@ -363,7 +363,10 @@ class MediaPlayerInstance(
     /** Set by [MediaPlayerManager]; fired when video size or isPlaying changes. */
     internal var onPipRelevantChange: (() -> Unit)? = null
 
-    private var playerView: MediaPlayerView? = null
+    // Live host views of this player; the newest survivor is the active one
+    // (issue #162). Main thread only.
+    private val viewTracker = PlayerViewTracker<MediaPlayerView>()
+    private val activeView: MediaPlayerView? get() = viewTracker.active
     // Shared bandwidth meter — passed to ExoPlayer.Builder so that ExoPlayer
     // uses it for adaptive track selection AND we can read its bitrateEstimate
     // (measured bits/sec) at any time.  This replaces the previous approach of
@@ -927,7 +930,7 @@ class MediaPlayerInstance(
         // attached.  If getPlayerView() was called by a new host (e.g. fullscreen)
         // after the player was created, playerView.setPlayer(exoPlayer) may not yet
         // have been called on the new view — re-attach here to be safe.
-        playerView?.setPlayer(exoPlayer)
+        activeView?.setPlayer(exoPlayer)
 
         currentMediaSource = mediaSource
     }
@@ -1162,7 +1165,7 @@ class MediaPlayerInstance(
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT // "contain" and default
         }
 
-        playerView?.setResizeMode(resizeMode)
+        activeView?.setResizeMode(resizeMode)
     }
 
     fun setSubtitleTrack(subtitleTrack: Map<String, Any>?) {
@@ -1395,18 +1398,40 @@ class MediaPlayerInstance(
         // simultaneously, so we must detach the old one.
         android.util.Log.d(
             "MediaPlayerInstance",
-            "getPlayerView(): creating new PlayerView for host; detaching previous view (had player: ${playerView?.let { true } ?: false})"
+            "getPlayerView(): creating new PlayerView for host; detaching previous view (had player: ${activeView?.let { true } ?: false})"
         )
 
         // Detach the ExoPlayer from whichever PlayerView is the current live
         // host.  This prevents the "single View parent" crash and ensures the
         // old inline host goes black cleanly while the new host (e.g. fullscreen)
         // renders immediately.
-        playerView?.setPlayer(null)
+        activeView?.setPlayer(null)
 
         val newView = MediaPlayerView(context, exoPlayer)
-        playerView = newView
+        newView.onDisposed = { disposed -> onPlayerViewDisposed(disposed) }
+        viewTracker.add(newView)
         return newView
+    }
+
+    /**
+     * A host view was disposed (main thread). If it was the active one, hand
+     * the player to the newest surviving host so it does not stay black until
+     * a remount; if it was not active, it is simply dropped. Mirrors iOS
+     * `onDeinit` -> `activateTopmostView()` (issue #162). The disposed view has
+     * already detached its own player. After [dispose] the tracker is empty, so
+     * a late callback is a no-op; [reclaimVideoSurface] keeps working because
+     * it just re-attaches to whichever view is active.
+     */
+    private fun onPlayerViewDisposed(disposed: MediaPlayerView) {
+        val promoted = viewTracker.remove(disposed)
+        val player = exoPlayer
+        if (promoted != null && player != null) {
+            android.util.Log.d(
+                "MediaPlayerInstance",
+                "onPlayerViewDisposed(): active host disposed; re-attaching player to surviving host (${viewTracker.size} live)"
+            )
+            promoted.setPlayer(player)
+        }
     }
 
     fun isPlaying(): Boolean {
@@ -1424,13 +1449,13 @@ class MediaPlayerInstance(
     /// Called when the Dart side sends `reclaimVideoSurface` (i.e. when a new
     /// AndroidView host mounts and [_onPlatformViewCreated] fires).  The latest
     /// [getPlayerView()] call already created a fresh [MediaPlayerView] and stored
-    /// it in [playerView]; here we just ensure ExoPlayer is re-wired to it.
+    /// it as the active view; here we just ensure ExoPlayer is re-wired to it.
     fun reclaimVideoSurface() {
         android.util.Log.d(
             "MediaPlayerInstance",
-            "reclaimVideoSurface: (re)attaching exoPlayer to current playerView (view=${playerView != null}, player=${exoPlayer != null})"
+            "reclaimVideoSurface: (re)attaching exoPlayer to current playerView (view=${activeView != null}, player=${exoPlayer != null})"
         )
-        playerView?.setPlayer(exoPlayer)
+        activeView?.setPlayer(exoPlayer)
     }
 
     fun getBufferHealth(): Map<String, Any> {
@@ -1447,14 +1472,14 @@ class MediaPlayerInstance(
         // Detach the player from the active view before releasing ExoPlayer so
         // the PlayerView surface is cleanly released and does not hold a dangling
         // player reference.
-        playerView?.setPlayer(null)
+        activeView?.setPlayer(null)
 
         exoPlayer?.apply {
             removeListener(playerListener)
             release()
         }
         exoPlayer = null
-        playerView = null
+        viewTracker.clear()
         currentMediaItem = null
 
         // Release DRM resources.

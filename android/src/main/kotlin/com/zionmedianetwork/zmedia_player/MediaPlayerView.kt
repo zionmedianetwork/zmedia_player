@@ -13,6 +13,13 @@ class MediaPlayerView(
     private val exoPlayer: ExoPlayer?
 ) : PlatformView {
 
+    /**
+     * Invoked on the main thread at the end of [dispose] (issue #162), so the
+     * owning [MediaPlayerInstance] can re-attach the player to the newest
+     * surviving host. Cleared after it fires.
+     */
+    internal var onDisposed: ((MediaPlayerView) -> Unit)? = null
+
     // Inflate the PlayerView from XML so it is backed by a TextureView
     // (app:surface_type="texture_view"). A programmatically-constructed
     // PlayerView defaults to a SurfaceView, whose dedicated SurfaceFlinger
@@ -93,6 +100,10 @@ class MediaPlayerView(
             android.util.Log.d("MediaPlayerView", "MediaPlayerView disposed successfully")
         } catch (e: Exception) {
             android.util.Log.e("MediaPlayerView", "Error disposing MediaPlayerView: ${e.message}")
+        } finally {
+            val callback = onDisposed
+            onDisposed = null
+            callback?.invoke(this)
         }
     }
 

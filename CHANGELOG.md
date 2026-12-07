@@ -47,6 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged. DEBUG builds log how long `play()` and each session apply took (`zlog`, compiled out
   of release).
 
+- **Android: a surviving `MediaPlayerView` is re-attached when the newer host is disposed**
+  (issue #162). `MediaPlayerInstance.getPlayerView()` detaches ExoPlayer from the previous view and
+  hands it to the new one, but disposing the newer view never gave it back, so an older host that
+  was still alive (inline player during a fullscreen handoff) stayed black until a remount. The
+  instance now tracks its live views (`PlayerViewTracker`); when the active (newest) view is
+  disposed the player is re-attached to the newest surviving one, and disposing a non-active view
+  just drops it, matching iOS `activateTopmostView()`. `getPlayerView()` is otherwise unchanged.
 - **`expandToFill: true` no longer remounts the platform view on every orientation change**
   (issue #161). `MediaPlayerWidget.build()` wrapped the player in an extra `Container` in landscape
   only, so a portrait/landscape flip changed the depth of the subtree holding the `UiKitView` /
