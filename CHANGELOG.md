@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **iOS: `play()` is no longer a silent no-op** (issue #159). In the field report a single `play()`
+  completed on a preloaded, paused-primed player and nothing followed (not `playing`, `buffering`,
+  `completed` or `error`) in 3 of 8 Shorts settles. `PlayerInstance.play()` was fire-and-forget:
+  it called `AVPlayer.play()` and returned, and `timeControlStatus` KVO only reports a
+  *transition*, so an `AVPlayer` that stayed `.paused` produced no event at all. Changes in
+  `MediaPlayerManager.swift`:
+  - `play()` records a play intent and checks 400 ms later that `AVPlayer` left `.paused`
+    (not when interrupted, ended, failed or item-less). If it is still paused it re-issues the
+    request, including the audio-session request, and if it is still paused 1 s after that it
+    emits `onError` ("Playback did not start after play()"), so the host sees a failure instead of
+    silence. `pause()`, `stop()`, `dispose()` and every load end the intent.
+  - A seek completion re-applies a pending `play()` when `AVPlayer` is at rest, so a play requested
+    during the primed `seekTo(0)` (or a restart-from-completed seek) is not lost.
+  - `play()` returns whether there was an `AVPlayer` to act on; the manager answers a missing one
+    with a channel error (`PLAY_ERROR`, surfaced as `PlaybackException`) instead of success. It
+    errors rather than queues: the `AVPlayer` is created with the instance and only disappears on
+    dispose, after which the id is gone and nothing could ever drain a queue.
+  - Item `readyToPlay` while the player is `waitingToPlayAtSpecifiedRate` now reports `buffering`
+    rather than `playing`, matching `handleTimeControlStatusChange`; the wait reason is logged.
+  - The audio-session fix under #160 also removes a likely trigger: `pause(old)` then `play(new)`
+    used to queue a deactivate and then an activate, tearing the session down under the player
+    that had just started.
+  Needs on-device verification (the reproduction needs a real `AVPlayer`).
+
+- **iOS: `play()` no longer pays an `AVAudioSession` round-trip on every call** (issue #160).
+  `AudioSessionCoordinator.requestActive` ran `setCategory` + `setActive(true)` on the main
+  thread each time (measured ~110 ms per `play()` on an iPhone 11 Pro Max). The coordinator now
+  (1) skips the work when the session already holds the requested policy, verified against the
+  real `category`/`mode`/`categoryOptions` because Pip/AirPlay/Notification still set category
+  hints, (2) runs the remaining `AVAudioSession` calls on a serial background queue, so ordering
+  is preserved but the main thread is not blocked, (3) reads the requester set when the work
+  runs rather than capturing it at request time, so a `pause(old)` + `play(new)` pair (a Shorts
+  settle) no longer deactivates and re-activates the session under the player that just started,
+  and (4) forgets its applied state on an interruption `.began` and on a media-services reset, so
+  the next play re-activates for real. Interruption handling, `.mixWithOthers` for muted playback
+  and deactivation with `.notifyOthersOnDeactivation` once the last requester releases are
+  unchanged. DEBUG builds log how long `play()` and each session apply took (`zlog`, compiled out
+  of release).
+
 ## [0.6.2] - 2026-10-06
 
 ### Fixed
