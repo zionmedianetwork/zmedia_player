@@ -47,6 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged. DEBUG builds log how long `play()` and each session apply took (`zlog`, compiled out
   of release).
 
+- **`expandToFill: true` no longer remounts the platform view on every orientation change**
+  (issue #161). `MediaPlayerWidget.build()` wrapped the player in an extra `Container` in landscape
+  only, so a portrait/landscape flip changed the depth of the subtree holding the `UiKitView` /
+  `PlatformViewLink`; with no `GlobalKey` Flutter tore the native view down and
+  `_createNativeView()` created another one for the same `playerId`, unbinding the other live host
+  (random black video after fullscreen enter/exit). The redundant wrapper is gone
+  (`_buildPlayerContent` already paints `backgroundColor`), and the `expandToFill` `LayoutBuilder`
+  now returns a same-depth `SizedBox` in its definite-size branch too, so a rotation that flips
+  between definite and collapsible constraints cannot change the shape either.
+
 ## [0.6.2] - 2026-10-06
 
 ### Fixed
