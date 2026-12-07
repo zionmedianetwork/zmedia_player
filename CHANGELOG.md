@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-07
+
 ### Fixed
 - **iOS: `play()` is no longer a silent no-op** (issue #159). In the field report a single `play()`
   completed on a preloaded, paused-primed player and nothing followed (not `playing`, `buffering`,
