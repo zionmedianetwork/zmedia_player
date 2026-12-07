@@ -31,6 +31,7 @@ class PlaybackState {
 
   // Live streaming (see docs/api-reference/live-streaming.md)
   final Duration? liveEdgeOffset;     // Distance behind the live edge; null for VOD
+  final Duration? publishedLiveEdgeOffset; // Signed distance from the PUBLISHED live edge, comparable across platforms; null when unknowable (#120)
   final PositionBasis positionBasis;  // Which timeline `position` is measured against
 
   // Computed properties
@@ -849,6 +850,7 @@ slow-but-progressing manifest fetch or a long DRM handshake is never killed.
 | `position` | int (ms) | yes | Playback position, on the basis given by `positionBasis` |
 | `positionBasis` | String | no | `"absolute"` or `"liveWindow"`. Parsed into `PositionBasis`; absent or unrecognised falls back to `PositionBasis.absolute` |
 | `liveEdgeOffset` | int (ms) | no | Distance behind the live edge. **Omitted entirely** (never a sentinel) for VOD and whenever the platform cannot answer; a missing key clears `PlaybackState.liveEdgeOffset` to `null` |
+| `publishedLiveEdgeOffset` | int (ms, **signed**) | no | Distance from the *published* live edge (issue #120). **Omitted entirely** when unknowable; a missing key clears `PlaybackState.publishedLiveEdgeOffset` to `null`. Not clamped: a negative value is sent as-is. Independent of `liveEdgeOffset`, which is unchanged |
 
 `positionBasis` and `liveEdgeOffset` deliberately ride this existing ~500ms
 event rather than getting a channel event of their own: they are sampled from
@@ -870,6 +872,7 @@ all": not live, or the timeline/seekable range not yet established.) A
 transient negative is normal on both: the playhead can read a few milliseconds
 past the last observed edge between samples. `PlaybackState.isAtLiveEdgeWithin`
 treats a zero or negative offset as "at the edge" either way.
+| `publishedLiveEdgeOffset` (issue #120) | `Player.getCurrentLiveOffset()` behind the **same** #109 guard as `liveEdgeOffset` (shared code path). A `C.TIME_UNSET` or out-of-window value is **omitted**, not replaced by the bounded fallback (that fallback measures a different quantity). Not clamped | `configuredTimeOffsetFromLive` if set, else `recommendedTimeOffsetFromLive`, **plus** `seekableTimeRanges.last.end - currentTime()`. Omitted when not live, no seekable range, invalid/indefinite times, or no valid offset. Not clamped. **Model-derived, pending on-device validation**; debug builds log the inputs every 5 s. Does not use `currentDate()` or the wall clock |
 | `positionBasis` | `"liveWindow"` whenever `Timeline.Window.isLive()` — ExoPlayer's `getCurrentPosition()` is window-relative for **any** live item, DVR or not | `"liveWindow"` only when the live **DVR** window translation is applied; a live item without `enableDvr` reports `"absolute"`, because there `position` is the `AVPlayerItem`'s own absolute timeline |
 
 The `positionBasis` divergence between platforms for *live-without-DVR* is
@@ -891,8 +894,15 @@ on iOS (effectively always `true`). See
 for the full explanation, including what still works identically on both
 (frozen-playhead stall growth and DVR scrub-back).
 
+`publishedLiveEdgeOffset` (issue #120) is the additive, cross-platform-comparable
+companion: use it for latency readouts and thresholds shared across platforms, and keep
+`liveEdgeOffset` for stall detection. See
+[live-streaming.md](live-streaming.md#publishedliveedgeoffset-comparable-across-platforms)
+for when to use which and the on-device validation still owed on iOS.
+
 `AVPlayerItem.configuredTimeOffsetFromLive` and `recommendedTimeOffsetFromLive`
-were considered and rejected as the iOS source: both are *target* offsets (what
+were considered and rejected as the iOS source **of `liveEdgeOffset`** (they are used,
+as one term, in `publishedLiveEdgeOffset`): both are *target* offsets (what
 the app asked for / what the server recommends), so they are constant by
 construction and useless as a liveness signal.
 

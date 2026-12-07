@@ -310,6 +310,8 @@ final bool atEdge = controller.isAtLiveEdge;         // false for VOD
 | `controller.liveEdgeOffset` / `player.liveEdgeOffset` / `state.liveEdgeOffset` | `Duration?` | Distance behind the live edge. `null` for VOD, and for a live item the platform cannot answer for yet. Reported for live streams **with and without** `enableDvr`. |
 | `controller.isAtLiveEdge` / `player.isAtLiveEdge` / `state.isAtLiveEdge` | `bool` | `liveEdgeOffset <= PlaybackState.defaultLiveEdgeTolerance`. Always `false` when the offset is `null`. |
 | `state.isAtLiveEdgeWithin(tolerance)` | `bool` | Same test with a caller-supplied tolerance. |
+| `controller.publishedLiveEdgeOffset` / `player.publishedLiveEdgeOffset` / `state.publishedLiveEdgeOffset` | `Duration?` | **Cross-platform** distance from the *published* live edge (issue #120). Signed, `null` when unknowable. See [`publishedLiveEdgeOffset`](#publishedliveedgeoffset-comparable-across-platforms). |
+| `state.isAtPublishedLiveEdgeWithin(tolerance)` | `bool` | `publishedLiveEdgeOffset <= tolerance`; `false` when `null`; a negative value counts as at the edge. There is no default-tolerance getter. |
 | `PlaybackState.defaultLiveEdgeTolerance` | `Duration` | **15 seconds.** |
 
 ### Platform divergence: this value measures different things
@@ -354,6 +356,56 @@ Practical consequences:
    eroded; see
    [High latency behind live edge / frequent buffering](#high-latency-behind-live-edge--frequent-buffering)
    for what is actually observable there.
+
+#### `publishedLiveEdgeOffset`: comparable across platforms
+
+Added for issue #120. `liveEdgeOffset` and `isAtLiveEdge` are unchanged; this is
+a new, explicitly named, explicitly nullable field for the question
+`liveEdgeOffset` cannot answer on iOS: "how far is the viewer from the
+*published* live edge, in the same units on both platforms?"
+
+| | Android | iOS |
+|---|---|---|
+| Source | `Player.getCurrentLiveOffset()`, behind the same #109 sanity guard as `liveEdgeOffset` (a value larger than the live window is discarded) | `configuredTimeOffsetFromLive` when set, else `recommendedTimeOffsetFromLive`, **plus** `seekableTimeRanges.last.end - currentTime()` |
+| Rejected / unknown | `null` (no bounded fallback, unlike `liveEdgeOffset`, because the fallback measures a different quantity) | `null` |
+| Negative | reported as-is | reported as-is |
+| Status | measured | **model-derived, pending on-device validation** |
+
+It is `null` for VOD, before the platform can answer, on older cached native
+builds, and whenever it cannot be derived (iOS: not live, no seekable range,
+invalid or indefinite times, no valid configured/recommended offset; Android:
+unset or rejected by the guard, including a manifest with an inconsistent
+time anchor, issue #110). It is **signed and not clamped**, unlike
+`liveEdgeOffset`: a small negative is real jitter while the edge advances
+between samples, so treat it as "at the edge" (`isAtPublishedLiveEdgeWithin`
+does). The iOS value deliberately does **not** use `currentDate()` or the wall
+clock, which depend on an optional, possibly wrong `EXT-X-PROGRAM-DATE-TIME`
+anchor and on device clock skew.
+
+When to use which:
+
+- **Latency readout, "jump to live" threshold, analytics, anything compared
+  across platforms:** `publishedLiveEdgeOffset`. Pick the tolerance from the
+  stream's `liveLatency` (for example `liveLatency` plus a few seconds), not
+  from `defaultLiveEdgeTolerance`.
+- **Stall watchdog, DVR scrub-back detection, the existing LIVE badge:**
+  keep using `liveEdgeOffset` / `isAtLiveEdge`; their behaviour is unchanged.
+- It is emitted on the same tick as `liveEdgeOffset`, so on iOS it also
+  freezes (rather than grows) during a hard stall. It is not a stall signal.
+
+**iOS validation still pending.** The formula assumes AVPlayer holds the
+playhead the configured/recommended cushion behind the seekable end. On a
+debug iOS build the package prints a rate-limited (every 5 s) line,
+`publishedLiveEdgeOffset diag: ...`, with `seekable.last.end`, `currentTime`,
+`configuredTimeOffsetFromLive`, `recommendedTimeOffsetFromLive` and the
+computed value; it is compiled out of release builds. To validate, load the
+demo stream
+`https://demo.unified-streaming.com/k8s/live/stable/live.isml/.m3u8` in the
+example app's wired-config verification page at `liveLatency` 18 s and again at
+45 s, and compare `publishedLiveEdgeOffset` with `liveEdgeOffset` (page rows
+side by side) and with Android on the same stream. Expect the iOS value to track
+the configured `liveLatency`; if it does not, the formula needs revising before
+the field is relied on.
 
 What works identically on both platforms: **DVR scrub-back**. Seeking backward
 grows the offset on both, because the playhead moves while the reference point

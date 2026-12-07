@@ -526,7 +526,8 @@ A separate exported module — not to be confused with `CrashReporter` in core:
   together and `position` stays roughly **constant** — indistinguishable from a frozen
   playhead. Never build a stall detector on `position` for a live stream. Three fields close
   the gap, all native-sourced on the existing `onPositionChanged` event (payload keys
-  `liveEdgeOffset` (int ms, omitted when unknown) and `positionBasis` (String)):
+  `liveEdgeOffset` (int ms, omitted when unknown), `positionBasis` (String) and, since issue
+  #120, the separate signed `publishedLiveEdgeOffset` (int ms, omitted when unknowable)):
   - `liveEdgeOffset` (`Duration?`) — distance behind the live edge; `null` for VOD, reported
     for live **with and without** DVR. Grows without bound against a genuinely frozen
     playhead **on Android**, which is what makes it the reliable signal there; on iOS it
@@ -680,7 +681,15 @@ A separate exported module — not to be confused with `CrashReporter` in core:
    defect, and do not build cross-platform UI/alerting thresholds on the assumption the two
    numbers mean the same thing. Note also that both platforms clamp a negative computed
    offset to `0` (`coerceAtLeast(0L)` / `max(0, ...)`) — neither reports `null` where the
-   other clamps, so do not build on an asymmetry there. See "Live-edge signal (issue #88)"
+   other clamps, so do not build on an asymmetry there. For a cross-platform-comparable value
+   use the additive `publishedLiveEdgeOffset` (issue #120; `liveEdgeOffset` is unchanged):
+   signed and **not clamped**, `null` when unknowable. Android: `getCurrentLiveOffset()` via
+   the shared #109 guard (`trustedPublishedLiveOffsetMs`), `null` when rejected, no bounded
+   fallback. iOS: `configuredTimeOffsetFromLive` (else `recommendedTimeOffsetFromLive`) plus
+   `seekableTimeRanges.last.end - currentTime()`, **model-derived and pending on-device
+   validation** (a debug-only, 5 s rate-limited `zlog` line prints the inputs); never
+   `currentDate()`/wall clock. Use it for latency readouts; keep `liveEdgeOffset` for stall
+   watchdogs. See "Live-edge signal (issue #88)"
    above and `docs/api-reference/live-streaming.md`'s "Platform divergence" section
 16. **`MediaItem.httpHeaders` is the only wired header path — and all of its entries are now
    sent on Android** (issue #127). Android's `loadMediaItem` used to call

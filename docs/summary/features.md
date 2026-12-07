@@ -66,6 +66,9 @@ Comprehensive list of all implemented features in the ZMedia Player package.
 - **Resolution Selection** - Choose specific resolutions
 
 ### Live Streaming
+- **Published live-edge offset** - `PlaybackState.publishedLiveEdgeOffset` (issue #120): signed,
+  nullable, cross-platform-comparable distance from the published live edge (iOS value pending
+  on-device validation); `liveEdgeOffset` is unchanged.
 - **Live Edge Detection** - `PlaybackState.liveEdgeOffset` (distance behind the live edge) and
   `isAtLiveEdge` (within `defaultLiveEdgeTolerance`, 15s), native-sourced from
   `Player.getCurrentLiveOffset()` on Android — sanity-checked against the live window's own

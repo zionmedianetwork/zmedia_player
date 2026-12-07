@@ -64,6 +64,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now returns a same-depth `SizedBox` in its definite-size branch too, so a rotation that flips
   between definite and collapsible constraints cannot change the shape either.
 
+### Added
+- **`PlaybackState.publishedLiveEdgeOffset`** (issue #120): a new, explicitly nullable, signed
+  `Duration?` for the distance from the *published* live edge, intended to be comparable across
+  platforms, plus `PlaybackState.isAtPublishedLiveEdgeWithin(tolerance)`,
+  `MediaPlayer.publishedLiveEdgeOffset` and `MediaController.publishedLiveEdgeOffset`. It rides
+  the existing `onPositionChanged` event under the `publishedLiveEdgeOffset` key (int ms,
+  omitted when unknowable). Additive: `liveEdgeOffset` and `isAtLiveEdge` semantics are
+  unchanged. Android: `Player.getCurrentLiveOffset()` through the same #109 sanity guard
+  (shared code), `null` when rejected. iOS: `configuredTimeOffsetFromLive` (else
+  `recommendedTimeOffsetFromLive`) plus `seekableTimeRanges.last.end - currentTime()`; this is
+  **model-derived and pending on-device validation**, and a debug-only log line (every 5 s)
+  prints the inputs to validate it. The example app's wired-config verification page shows it
+  next to `liveEdgeOffset`.
+
 ## [0.6.2] - 2026-10-06
 
 ### Fixed

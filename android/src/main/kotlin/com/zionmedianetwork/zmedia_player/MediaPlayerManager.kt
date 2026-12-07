@@ -1964,25 +1964,72 @@ class MediaPlayerInstance(
             val window = Timeline.Window()
             timeline.getWindow(player.currentMediaItemIndex, window)
 
-            val reported = player.currentLiveOffset
             val windowDurationKnown = window.durationUs != C.TIME_UNSET
-            if (reported != C.TIME_UNSET &&
-                (!windowDurationKnown || reported <= window.durationMs)
-            ) {
-                return reported.coerceAtLeast(0L)
-            }
-
-            if (reported != C.TIME_UNSET && windowDurationKnown) {
-                // reported > window.durationMs: provably wrong (issue #109) —
-                // fall through to the bounded fallback and flag it once for
-                // this item (issue #110).
-                warnLiveOffsetAnchorInconsistentOnce(reported, window.durationMs)
-            }
+            // Issue #120: the #109 sanity guard lives in
+            // [trustedPublishedLiveOffsetMs] so `publishedLiveEdgeOffset`
+            // shares it; a rejected value falls through to the bounded
+            // fallback below (and was flagged once, issue #110).
+            val trusted = trustedPublishedLiveOffsetMs(player, window)
+            if (trusted != null) return trusted.coerceAtLeast(0L)
 
             if (!window.isLive() || !windowDurationKnown) return null
             (window.durationMs - player.currentPosition).coerceAtLeast(0L)
         } catch (e: Exception) {
             android.util.Log.e("MediaPlayerInstance", "Error computing live edge offset", e)
+            null
+        }
+    }
+
+    /**
+     * Issue #109 sanity guard, shared by [currentLiveEdgeOffsetMs] and
+     * [currentPublishedLiveEdgeOffsetMs] (issue #120) so the two can never
+     * disagree about what counts as a trustworthy
+     * [Player.getCurrentLiveOffset]. Returns the raw (signed, unclamped)
+     * reported value, or `null` when it is [C.TIME_UNSET] (not live / not yet
+     * known) or provably wrong: for a window whose length is known, an offset
+     * larger than the window itself is impossible, so it is rejected and
+     * flagged once per item via [warnLiveOffsetAnchorInconsistentOnce]
+     * (issue #110). With an unknown window length there is no bound to
+     * disprove it against, so it is trusted. The caller decides what to do on
+     * `null`: the legacy field falls back to a bounded computation, the
+     * published field reports `null`.
+     */
+    private fun trustedPublishedLiveOffsetMs(player: ExoPlayer, window: Timeline.Window): Long? {
+        val reported = player.currentLiveOffset
+        if (reported == C.TIME_UNSET) return null
+        val windowDurationKnown = window.durationUs != C.TIME_UNSET
+        if (!windowDurationKnown || reported <= window.durationMs) return reported
+        // reported > window.durationMs: provably wrong (issue #109).
+        warnLiveOffsetAnchorInconsistentOnce(reported, window.durationMs)
+        return null
+    }
+
+    /**
+     * Issue #120: `publishedLiveEdgeOffset` -- distance from the *published*
+     * live edge, the quantity Dart's `PlaybackState.publishedLiveEdgeOffset`
+     * documents as comparable across platforms. This is
+     * [Player.getCurrentLiveOffset] after the shared #109 guard
+     * ([trustedPublishedLiveOffsetMs]), and deliberately NOT the bounded
+     * window-length fallback [currentLiveEdgeOffsetMs] uses: that fallback
+     * measures distance to the end of the *loaded* window, a different
+     * quantity, so substituting it would make the value mean two things.
+     * Unknowable -> `null` (not live, unknown, rejected by the guard, or an
+     * exception).
+     *
+     * Signed and NOT clamped to >= 0, unlike [currentLiveEdgeOffsetMs]: the
+     * point of this field is to report the truth, and a small negative is
+     * genuine jitter while the edge advances between samples.
+     */
+    private fun currentPublishedLiveEdgeOffsetMs(player: ExoPlayer): Long? {
+        return try {
+            val timeline = player.currentTimeline
+            if (timeline.isEmpty) return null
+            val window = Timeline.Window()
+            timeline.getWindow(player.currentMediaItemIndex, window)
+            if (!window.isLive()) return null
+            trustedPublishedLiveOffsetMs(player, window)
+        } catch (e: Exception) {
+            android.util.Log.e("MediaPlayerInstance", "Error computing published live edge offset", e)
             null
         }
     }
@@ -2094,6 +2141,8 @@ class MediaPlayerInstance(
             )
             player?.let { p ->
                 currentLiveEdgeOffsetMs(p)?.let { arguments["liveEdgeOffset"] = it.toInt() }
+                // Issue #120: omitted when unknowable, like `liveEdgeOffset`.
+                currentPublishedLiveEdgeOffsetMs(p)?.let { arguments["publishedLiveEdgeOffset"] = it.toInt() }
             }
             methodChannel.invokeMethod("onPositionChanged", arguments)
         } catch (e: Exception) {

@@ -888,6 +888,20 @@ class MediaPlayer {
     return _currentState.isAtLiveEdge;
   }
 
+  /// Distance from the **published** live edge, comparable across platforms,
+  /// or `null` when unknowable (VOD, not yet known, or not derivable).
+  ///
+  /// Additive companion to [liveEdgeOffset], which is unchanged. Android:
+  /// `Player.getCurrentLiveOffset()` behind the #109 sanity guard. iOS:
+  /// `configuredTimeOffsetFromLive` (else `recommendedTimeOffsetFromLive`) plus
+  /// `seekableTimeRanges.last.end - currentTime()` — model-derived and pending
+  /// on-device validation. Signed, not clamped. See
+  /// [PlaybackState.publishedLiveEdgeOffset] (issue #120).
+  Duration? get publishedLiveEdgeOffset {
+    _throwIfDisposed();
+    return _currentState.publishedLiveEdgeOffset;
+  }
+
   /// Which timeline [PlaybackState.position] is currently measured against —
   /// see [PositionBasis].
   ///
@@ -1300,6 +1314,7 @@ class MediaPlayer {
       _updateState(_currentState.copyWith(
         state: PlayerState.buffering,
         clearLiveEdgeOffset: true,
+        clearPublishedLiveEdgeOffset: true,
         positionBasis: PositionBasis.absolute,
       ));
 
@@ -3172,6 +3187,9 @@ class MediaPlayer {
   ///    live item whose offset native cannot answer yet. Absent entirely on
   ///    older cached native builds, which is why it is read leniently and
   ///    clears the field rather than throwing.
+  ///  - `publishedLiveEdgeOffset` (int, signed milliseconds, issue #120) —
+  ///    absent/null when unknowable and on older cached native builds; clears
+  ///    the field the same way `liveEdgeOffset` does.
   ///  - `positionBasis` (String, `'absolute'` | `'liveWindow'`) — absent on
   ///    older cached native builds, in which case the historical assumption
   ///    ([PositionBasis.absolute]) is kept.
@@ -3187,6 +3205,11 @@ class MediaPlayer {
         ? null
         : Duration(milliseconds: liveEdgeOffsetMs);
 
+    // Issue #120: signed milliseconds, absent when unknowable.
+    final publishedMs = (arguments['publishedLiveEdgeOffset'] as num?)?.toInt();
+    final publishedLiveEdgeOffset =
+        publishedMs == null ? null : Duration(milliseconds: publishedMs);
+
     final positionBasis =
         _stringToPositionBasis(arguments['positionBasis'] as String?);
 
@@ -3195,6 +3218,8 @@ class MediaPlayer {
       liveEdgeOffset: liveEdgeOffset,
       clearLiveEdgeOffset: liveEdgeOffset == null,
       positionBasis: positionBasis,
+      publishedLiveEdgeOffset: publishedLiveEdgeOffset,
+      clearPublishedLiveEdgeOffset: publishedLiveEdgeOffset == null,
     ));
 
     if (!_positionController.isClosed) {
