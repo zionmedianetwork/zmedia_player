@@ -228,10 +228,12 @@ const PlaybackState({
   String? errorMessage,
   Duration? liveEdgeOffset,                          // null for VOD
   PositionBasis positionBasis = PositionBasis.absolute,
+  Duration? publishedLiveEdgeOffset,                 // null when unknowable (#120)
 });
 // getters: progress (0..1), canPlay, canPause, canSeek,
 //          isAtLiveEdge, isPositionWindowRelative
-// methods: isAtLiveEdgeWithin(Duration tolerance)
+// methods: isAtLiveEdgeWithin(Duration tolerance),
+//          isAtPublishedLiveEdgeWithin(Duration tolerance)
 // static:  defaultLiveEdgeTolerance == Duration(seconds: 15)
 ```
 
@@ -240,8 +242,19 @@ const PlaybackState({
 nullable, `?? this.liveEdgeOffset` alone could never reset a previously reported
 offset back to `null`, which is how `load()` drops a stale live-edge signal when
 switching to a VOD item. `clearLiveEdgeOffset: true` wins over any value passed
-alongside it. Both new fields participate in `==`/`hashCode` and appear in
-`toString()`.
+alongside it. `copyWith` likewise takes `publishedLiveEdgeOffset` and
+`clearPublishedLiveEdgeOffset` (same convention, issue #120). All live-edge fields
+participate in `==`/`hashCode` and appear in `toString()`.
+
+**`publishedLiveEdgeOffset` (issue #120)** is a separate, signed, nullable `Duration?`:
+distance from the *published* live edge, intended to be comparable across platforms
+(unlike `liveEdgeOffset`, which is unchanged). Android: `Player.getCurrentLiveOffset()`
+behind the #109 guard, `null` when rejected. iOS: `configuredTimeOffsetFromLive` (else
+`recommendedTimeOffsetFromLive`) plus `seekableTimeRanges.last.end - currentTime()`;
+model-derived and pending on-device validation. It is not clamped, so a small negative
+is possible, and `isAtPublishedLiveEdgeWithin(tolerance)` treats it as at the edge.
+Use it for cross-platform latency; keep `liveEdgeOffset` for the stall watchdog. See
+[live-streaming.md](live-streaming.md#publishedliveedgeoffset-comparable-across-platforms).
 
 **`PlayerState.error` is terminal (issue #125).** Once native reports a failure, `state` stays
 `error` until the next explicit host command (`load`, `play`, `stop`, `seekTo`, `setPlaylist`,

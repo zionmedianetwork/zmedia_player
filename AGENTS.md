@@ -178,7 +178,7 @@ buffer health are Dart-side state, not native events. Separately, native does em
 any of them — they land in the `default:` "Unhandled method call" branch.)
 
 **`onPositionChanged` payload.** `{playerId: String, position: int(ms), positionBasis: String?,
-liveEdgeOffset: int(ms)?}`. `positionBasis` is `"absolute"` or `"liveWindow"` (absent or
+liveEdgeOffset: int(ms)?, publishedLiveEdgeOffset: int(ms, signed)?}`. `positionBasis` is `"absolute"` or `"liveWindow"` (absent or
 unrecognised -> `PositionBasis.absolute`). `liveEdgeOffset` is **omitted entirely** (never a
 sentinel) for VOD and whenever the platform cannot answer — a missing key clears
 `PlaybackState.liveEdgeOffset` to `null`. Both ride this existing ~500ms event rather than a
@@ -208,6 +208,17 @@ consequently effectively always `true` on iOS, and a `liveLatency` cushion maint
 `liveEdgeOffset` at all. See
 [live-streaming.md](docs/api-reference/live-streaming.md#platform-divergence-this-value-measures-different-things)
 for the full explanation.
+
+**`publishedLiveEdgeOffset`** (issue #120, additive) is the cross-platform-comparable
+companion to `liveEdgeOffset`, which is unchanged. Signed, **not clamped**, omitted from the
+payload when unknowable (a missing key clears `PlaybackState.publishedLiveEdgeOffset` to
+`null`). Android: `Player.getCurrentLiveOffset()` through the same #109 guard
+(`trustedPublishedLiveOffsetMs`), `null` when rejected, with no bounded fallback. iOS:
+`configuredTimeOffsetFromLive` (else `recommendedTimeOffsetFromLive`) plus
+`seekableTimeRanges.last.end - currentTime()`; model-derived, **pending on-device
+validation**, and not `currentDate()`/wall-clock based. Helper:
+`PlaybackState.isAtPublishedLiveEdgeWithin(tolerance)` (no default-tolerance getter). Use it
+for latency readouts/thresholds across platforms; keep `liveEdgeOffset` for stall watchdogs.
 
 **`onNetworkStatusChanged` payload.** `{playerId: String, quality: String?, downloadSpeed:
 int(bytes/sec)?, isMetered: bool?, connectionType: String?}`. `quality` is one of
@@ -518,6 +529,7 @@ one-time warning naming the missing config and the consequence. See
 controller.positionBasis;   // PositionBasis.absolute | .liveWindow
 controller.liveEdgeOffset;  // Duration? — distance behind the live edge; null for VOD
 controller.isAtLiveEdge;    // offset <= PlaybackState.defaultLiveEdgeTolerance (15s); false for VOD
+controller.publishedLiveEdgeOffset; // Duration? signed, cross-platform distance from the published edge; null when unknowable (#120)
 ```
 On `PositionBasis.liveWindow` the window start slides forward with the playhead, so a
 **constant `position` is healthy playback, not a stall** — a naive position-sampling watchdog

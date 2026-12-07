@@ -996,6 +996,20 @@ class _PositionReadout extends StatelessWidget {
               ),
             ),
             KeyedSubtree(
+              key: const Key('publishedLiveEdgeOffset_row'),
+              child: InfoRow(
+                // Issue #120. Android: Player.getCurrentLiveOffset() behind
+                // the #109 guard. iOS: configured/recommended offset plus
+                // the seekable-end gap, model-derived and awaiting on-device
+                // validation. Compare it against liveEdgeOffset above on the
+                // demo stream at liveLatency 18 s and 45 s.
+                label: 'publishedLiveEdgeOffset',
+                value: state.publishedLiveEdgeOffset == null
+                    ? 'null (VOD, or not derivable on this platform/stream)'
+                    : state.publishedLiveEdgeOffset.toString(),
+              ),
+            ),
+            KeyedSubtree(
               key: const Key('offsetWithinWindow_row'),
               child: InfoRow(
                 label: 'offset <= duration',
@@ -1152,6 +1166,17 @@ class _LiveLatencyDisclaimer extends StatelessWidget {
         'green) is true almost continuously on iOS, so do not read a green '
         'banner there as "riding 15-30s behind the edge" the way it would on '
         'Android.\n\n'
+        'publishedLiveEdgeOffset (issue #120) is the cross-platform '
+        'companion: distance from the PUBLISHED live edge. Android: '
+        'Player.getCurrentLiveOffset() after the #109 guard (null if '
+        'rejected). iOS: configuredTimeOffsetFromLive (else '
+        'recommendedTimeOffsetFromLive) + seekable-range end minus '
+        'currentTime() -- model-derived, NOT yet validated on a device. To '
+        'validate on the demo stream, load it with liveLatency 18 s and '
+        'again with 45 s: a healthy reading sits near the configured '
+        'liveLatency on both platforms, and the iOS debug console prints a '
+        '"publishedLiveEdgeOffset diag" line every 5 s with the raw inputs. '
+        'null is a valid answer; it is never a substituted value.\n\n'
         'liveLatency is a JOIN TARGET on both platforms, and is actively '
         'maintained after the join on iOS only:\n'
         '- Android (LiveConfiguration.targetOffsetMs) sets where playback '

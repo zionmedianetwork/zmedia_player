@@ -282,7 +282,8 @@ Position: `position`, `duration`, `progress`, `bufferedProgress`, `formattedPosi
 Live: `positionBasis` (`PositionBasis.absolute` | `.liveWindow` — which timeline `position` is
 measured against), `liveEdgeOffset` (`Duration?`, distance behind the live edge; `null` for
 VOD), `isAtLiveEdge` (within `PlaybackState.defaultLiveEdgeTolerance`, 15s; always `false` for
-VOD). See [Live Streaming](live-streaming.md#stall-watchdog-for-live-streams) — do **not** build
+VOD), `publishedLiveEdgeOffset` (`Duration?`, signed distance from the *published* live edge,
+comparable across platforms; `null` when unknowable; issue #120). See [Live Streaming](live-streaming.md#stall-watchdog-for-live-streams) — do **not** build
 a stall detector on `position` for a live stream. **Android and iOS measure `liveEdgeOffset`
 differently and the values are not comparable** — see
 [Platform divergence](live-streaming.md#platform-divergence-this-value-measures-different-things);
@@ -409,6 +410,7 @@ event (see [Events](events.md#onpositionchanged)):
 | Getter | Type | Value |
 |---|---|---|
 | `liveEdgeOffset` | `Duration?` | Distance behind the live edge. `null` for VOD and while the platform cannot answer. Reported for live streams with **and without** `enableDvr`. Android: `Player.getCurrentLiveOffset()`, sanity-checked against the live window's own duration and falling back to a bounded computation when a manifest's time anchor disagrees with its segment timeline (see [Manifest time-anchor defect](live-streaming.md#manifest-time-anchor-defect-liveedgeoffset-and-livelatency)) — commonly 15-30s during healthy playback. iOS: end of `AVPlayerItem.seekableTimeRanges.last` minus `currentTime()`, bounded by construction — which also means it reads under a second during live playback, by construction, not because the stream is closer to the edge. **These are different quantities and not comparable across platforms** — see [Platform divergence](live-streaming.md#platform-divergence-this-value-measures-different-things). |
+| `publishedLiveEdgeOffset` | `Duration?` | Signed distance from the *published* live edge, comparable across platforms (issue #120); `null` when unknowable. Android: `getCurrentLiveOffset()` behind the #109 guard. iOS: configured/recommended offset plus seekable-end gap (model-derived, pending on-device validation). Use it for latency readouts; keep `liveEdgeOffset` for stall detection. `currentState.isAtPublishedLiveEdgeWithin(tolerance)` tests it. See [live-streaming.md](live-streaming.md#publishedliveedgeoffset-comparable-across-platforms) |
 | `isAtLiveEdge` | `bool` | `liveEdgeOffset <= PlaybackState.defaultLiveEdgeTolerance` (15s). `false` whenever the offset is `null`. Use `currentState.isAtLiveEdgeWithin(tolerance)` for a different threshold. **Effectively always `true` on iOS** during live playback, for the reason above; Android-meaningful. Do not use it to gate a stall watchdog — see [Stall watchdog for live streams](live-streaming.md#stall-watchdog-for-live-streams), whose implementation deliberately does not consult it. |
 | `positionBasis` | `PositionBasis` | Which timeline `currentState.position` is on. `liveWindow` means a **constant `position` is not a stall** — see [Live Streaming](live-streaming.md#knowing-which-timeline-position-is-on). |
 

@@ -148,6 +148,52 @@ class PlaybackState {
   /// `liveEdgeOffset` key (milliseconds); see `docs/api-reference/events.md`.
   final Duration? liveEdgeOffset;
 
+  /// Distance of the playhead from the **published** live edge, comparable
+  /// across platforms, or `null` when unknowable (issue #120).
+  ///
+  /// This is the field to use when you want "how far behind live is the
+  /// viewer, in the same units on Android and iOS" (a latency readout, a
+  /// "jump to live" threshold, an analytics dimension). [liveEdgeOffset] is
+  /// deliberately unchanged and is **not** that quantity on iOS; see its
+  /// dartdoc. Use [liveEdgeOffset] for the stall watchdog and DVR scrub
+  /// detection it already serves, and this field for cross-platform latency.
+  ///
+  /// `null` for VOD, before the platform can answer, on an older cached
+  /// native build that predates the field, and whenever the platform
+  /// cannot derive it (see below). It is never substituted by a fallback of
+  /// a different meaning.
+  ///
+  /// **Signed and not clamped.** Unlike [liveEdgeOffset], a negative value is
+  /// reported as the truth (the playhead momentarily measured slightly ahead of
+  /// the published edge as the edge advances between samples). Treat small
+  /// negatives as "at the edge".
+  ///
+  ///  - **Android** — `Player.getCurrentLiveOffset()`, after the same #109
+  ///    sanity guard [liveEdgeOffset] uses (a value larger than the live
+  ///    window itself is provably wrong and is discarded). Unlike
+  ///    [liveEdgeOffset] there is no bounded fallback: a rejected or unset
+  ///    value is `null`. Derived from the manifest's unix-time anchor, so a
+  ///    stream with an inconsistent anchor yields `null` here.
+  ///  - **iOS** — **model-derived, pending on-device validation.**
+  ///    `AVPlayerItem.configuredTimeOffsetFromLive` when set (else
+  ///    `recommendedTimeOffsetFromLive`), plus
+  ///    `seekableTimeRanges.last.end - currentTime()`. It is not computed from
+  ///    `currentDate()` or the wall clock (no dependence on
+  ///    `EXT-X-PROGRAM-DATE-TIME` or device clock skew). It assumes AVPlayer
+  ///    holds the playhead the configured/recommended cushion behind the
+  ///    seekable end; until that is confirmed on a device, treat the number
+  ///    as an estimate, not a measurement. `null` when not live, with no
+  ///    seekable range, or with invalid/indefinite times.
+  ///
+  /// Like [liveEdgeOffset] on iOS it is sampled only from the periodic
+  /// position tick, so it freezes (rather than grows) during a hard stall;
+  /// it is not a stall signal on its own.
+  ///
+  /// Delivered on the existing `onPositionChanged` event under the
+  /// `publishedLiveEdgeOffset` key (milliseconds, signed); see
+  /// `docs/api-reference/events.md`.
+  final Duration? publishedLiveEdgeOffset;
+
   /// Which timeline [position] is currently measured against — see
   /// [PositionBasis].
   ///
@@ -189,6 +235,7 @@ class PlaybackState {
     this.errorMessage,
     this.liveEdgeOffset,
     this.positionBasis = PositionBasis.absolute,
+    this.publishedLiveEdgeOffset,
   });
 
   /// Creates a copy of this playback state with updated values
@@ -206,6 +253,8 @@ class PlaybackState {
     Duration? liveEdgeOffset,
     PositionBasis? positionBasis,
     bool clearLiveEdgeOffset = false,
+    Duration? publishedLiveEdgeOffset,
+    bool clearPublishedLiveEdgeOffset = false,
   }) {
     return PlaybackState(
       state: state ?? this.state,
@@ -225,6 +274,11 @@ class PlaybackState {
       liveEdgeOffset:
           clearLiveEdgeOffset ? null : (liveEdgeOffset ?? this.liveEdgeOffset),
       positionBasis: positionBasis ?? this.positionBasis,
+      // Nullable for the same reason as `liveEdgeOffset`; same clear flag
+      // convention (issue #120).
+      publishedLiveEdgeOffset: clearPublishedLiveEdgeOffset
+          ? null
+          : (publishedLiveEdgeOffset ?? this.publishedLiveEdgeOffset),
     );
   }
 
@@ -272,6 +326,24 @@ class PlaybackState {
     return offset <= tolerance;
   }
 
+  /// Whether the playhead is within [tolerance] of the **published** live
+  /// edge, per [publishedLiveEdgeOffset].
+  ///
+  /// `false` when [publishedLiveEdgeOffset] is `null` (VOD, unknowable, or an
+  /// unusable value). A negative offset counts as at the edge, as in
+  /// [isAtLiveEdgeWithin].
+  ///
+  /// There is deliberately no zero-argument `isAtPublishedLiveEdge` with a
+  /// default tolerance: [defaultLiveEdgeTolerance] is calibrated to Android's
+  /// measurement, and the iOS value is still pending on-device validation, so
+  /// the caller should choose a tolerance that fits the stream's
+  /// `liveLatency` (for example `liveLatency + a few seconds`).
+  bool isAtPublishedLiveEdgeWithin(Duration tolerance) {
+    final offset = publishedLiveEdgeOffset;
+    if (offset == null) return false;
+    return offset <= tolerance;
+  }
+
   /// Whether [position] is measured against a moving zero point, i.e.
   /// [positionBasis] is [PositionBasis.liveWindow].
   ///
@@ -301,7 +373,8 @@ class PlaybackState {
         other.bufferedPosition == bufferedPosition &&
         other.errorMessage == errorMessage &&
         other.liveEdgeOffset == liveEdgeOffset &&
-        other.positionBasis == positionBasis;
+        other.positionBasis == positionBasis &&
+        other.publishedLiveEdgeOffset == publishedLiveEdgeOffset;
   }
 
   @override
@@ -319,11 +392,12 @@ class PlaybackState {
       errorMessage,
       liveEdgeOffset,
       positionBasis,
+      publishedLiveEdgeOffset,
     );
   }
 
   @override
   String toString() {
-    return 'PlaybackState(state: $state, position: $position, duration: $duration, speed: $speed, positionBasis: $positionBasis, liveEdgeOffset: $liveEdgeOffset)';
+    return 'PlaybackState(state: $state, position: $position, duration: $duration, speed: $speed, positionBasis: $positionBasis, liveEdgeOffset: $liveEdgeOffset, publishedLiveEdgeOffset: $publishedLiveEdgeOffset)';
   }
 }

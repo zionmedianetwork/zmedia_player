@@ -220,6 +220,15 @@ class MediaController extends ChangeNotifier {
   /// "Stall watchdog for live streams".
   Duration? get liveEdgeOffset => _currentState.liveEdgeOffset;
 
+  /// Distance from the **published** live edge, comparable across platforms,
+  /// or `null` when unknowable. Signed, not clamped. Unlike [liveEdgeOffset]
+  /// (unchanged, and not comparable across platforms), use this for latency
+  /// readouts and "jump to live" thresholds. The iOS value is model-derived and
+  /// pending on-device validation. See [PlaybackState.publishedLiveEdgeOffset]
+  /// (issue #120).
+  Duration? get publishedLiveEdgeOffset =>
+      _currentState.publishedLiveEdgeOffset;
+
   /// Whether the playhead is riding the live edge, within
   /// [PlaybackState.defaultLiveEdgeTolerance] (15 seconds). Always `false`
   /// for VOD. Effectively always `true` on iOS during live playback — see

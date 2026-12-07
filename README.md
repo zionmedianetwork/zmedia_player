@@ -69,6 +69,12 @@ notifications. See the [complete feature list](docs/summary/features.md) for the
   emitted, and stops growing, during a hard stall**, so a stall watchdog needs an
   event-staleness signal alongside it; see
   [Platform divergence](docs/api-reference/live-streaming.md#platform-divergence-this-value-measures-different-things).
+  For a number that **is** meant to be comparable across platforms, use
+  `publishedLiveEdgeOffset` (`Duration?`, signed, `null` when unknowable; issue #120): Android
+  `getCurrentLiveOffset()` behind the same sanity guard, iOS `configuredTimeOffsetFromLive`
+  (else `recommendedTimeOffsetFromLive`) plus the seekable-end gap, model-derived and pending
+  on-device validation. See
+  [`publishedLiveEdgeOffset`](docs/api-reference/live-streaming.md#publishedliveedgeoffset-comparable-across-platforms).
   See also
   [Manifest time-anchor defect](docs/api-reference/live-streaming.md#manifest-time-anchor-defect-liveedgeoffset-and-livelatency)
   for the failure mode this guards against on Android, which also silently defeats `liveLatency`
@@ -407,6 +413,9 @@ Android reports distance from the published live edge (commonly 15-30s during he
 playback); iOS is pinned near zero by construction, which makes `isAtLiveEdge` effectively
 always `true` there. See
 [Platform divergence](docs/api-reference/live-streaming.md#platform-divergence-this-value-measures-different-things).
+For a cross-platform latency readout use `controller.publishedLiveEdgeOffset` (`Duration?`,
+signed; iOS value pending on-device validation) and keep `liveEdgeOffset` for the stall
+watchdog.
 
 See [Stall watchdog for live streams](docs/api-reference/live-streaming.md#stall-watchdog-for-live-streams)
 for a complete, copy-pasteable implementation carrying all three signals, covering VOD,

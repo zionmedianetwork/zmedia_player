@@ -616,6 +616,13 @@ class MediaPlayerInstance: NSObject {
     /// attached and `.readyToPlay`, so neither is visible from `AVPlayer`
     /// state alone and has to be tracked explicitly.
     private var currentItemIsSpent = false
+
+    #if DEBUG
+    /// Issue #120: `ProcessInfo.systemUptime` of the last
+    /// `publishedLiveEdgeOffset` diagnostic line, for the 5 s rate limit in
+    /// `currentPublishedLiveEdgeOffsetMs(at:)`. Debug builds only.
+    private var lastPublishedOffsetDiagnosticUptime: TimeInterval = 0
+    #endif
     /// Issue #132: true from `AVPlayerItemDidPlayToEndTime` until the next
     /// load/play/seek/stop. Unlike `currentItemIsSpent` it is NOT set by
     /// `stop()`. While set, the `.paused` transition AVPlayer makes when the
@@ -669,6 +676,8 @@ class MediaPlayerInstance: NSObject {
         // window-relative position from an absolute edge would be
         // meaningless. See currentLiveEdgeOffsetMs(at:).
         let liveEdgeOffsetMs = self.currentLiveEdgeOffsetMs(at: time)
+        // Issue #120: model-derived distance from the published live edge.
+        let publishedLiveEdgeOffsetMs = self.currentPublishedLiveEdgeOffsetMs(at: time)
 
         if let window = self.currentLiveDvrWindow {
             // `time` is on the AVPlayerItem's own absolute timeline, the
@@ -689,13 +698,15 @@ class MediaPlayerInstance: NSObject {
                 // exactly the condition under which position stops being
                 // measured from a fixed zero point.
                 positionBasis: "liveWindow",
-                liveEdgeOffsetMs: liveEdgeOffsetMs
+                liveEdgeOffsetMs: liveEdgeOffsetMs,
+                publishedLiveEdgeOffsetMs: publishedLiveEdgeOffsetMs
             )
         } else {
             self.notifyPositionChanged(
                 position: Int64(time.seconds * 1000),
                 positionBasis: "absolute",
-                liveEdgeOffsetMs: liveEdgeOffsetMs
+                liveEdgeOffsetMs: liveEdgeOffsetMs,
+                publishedLiveEdgeOffsetMs: publishedLiveEdgeOffsetMs
             )
         }
     }
@@ -961,6 +972,72 @@ class MediaPlayerInstance: NSObject {
         guard liveEdgeSeconds.isFinite, currentSeconds.isFinite else { return nil }
 
         return Int64(max(0, liveEdgeSeconds - currentSeconds) * 1000)
+    }
+
+    /// Issue #120: `publishedLiveEdgeOffset` -- an estimate of the playhead's
+    /// distance from the *published* live edge, in milliseconds (signed), or
+    /// `nil` when unknowable. Intended to be comparable with Android's
+    /// `Player.getCurrentLiveOffset()`, unlike `currentLiveEdgeOffsetMs(at:)`
+    /// which is pinned under a second on iOS by construction.
+    ///
+    /// MODEL-DERIVED, PENDING ON-DEVICE VALIDATION. AVFoundation exposes no
+    /// direct "distance from the published edge", so this is:
+    ///
+    ///     (configuredTimeOffsetFromLive if set, else recommendedTimeOffsetFromLive)
+    ///       + (seekableTimeRanges.last.end - currentTime())
+    ///
+    /// The first term is the cushion AVPlayer is told (or advised) to keep
+    /// behind the live edge, the second the residual gap between the playhead
+    /// and the end of the seekable range. It assumes AVPlayer actually holds
+    /// the playhead `configured/recommended` behind the edge it reports --
+    /// which the `liveLatency` 18 s vs 45 s readings from the demo stream must
+    /// confirm. Deliberately NOT `currentDate()` or the wall clock: the former
+    /// needs an optional EXT-X-PROGRAM-DATE-TIME anchor that may be wrong, the
+    /// latter adds device clock skew. See the debug diagnostic below.
+    ///
+    /// `nil` when: the item is not live (Dart-supplied `isLive`, as in
+    /// `currentLiveEdgeOffsetMs(at:)`), there is no seekable range, any time
+    /// involved is invalid/indefinite/non-finite, or neither the configured
+    /// nor the recommended offset is a valid time. Not clamped: a small
+    /// negative is reported as-is. `configuredTimeOffsetFromLive` and
+    /// `recommendedTimeOffsetFromLive` are both iOS 13+, the package minimum,
+    /// so no availability gate is needed.
+    private func currentPublishedLiveEdgeOffsetMs(at time: CMTime) -> Int64? {
+        guard currentMediaItem?["isLive"] as? Bool ?? false else { return nil }
+        guard let item = avPlayer?.currentItem,
+              let range = item.seekableTimeRanges.last?.timeRangeValue,
+              range.start.isValid, !range.start.isIndefinite,
+              range.duration.isValid, !range.duration.isIndefinite,
+              time.isValid, !time.isIndefinite else { return nil }
+
+        let configured = item.configuredTimeOffsetFromLive
+        let recommended = item.recommendedTimeOffsetFromLive
+        let configuredUsable = configured.isValid && !configured.isIndefinite
+        let cushion = configuredUsable ? configured : recommended
+        guard cushion.isValid, !cushion.isIndefinite else { return nil }
+
+        let edgeSeconds = CMTimeGetSeconds(range.start) + CMTimeGetSeconds(range.duration)
+        let currentSeconds = CMTimeGetSeconds(time)
+        let cushionSeconds = CMTimeGetSeconds(cushion)
+        guard edgeSeconds.isFinite, currentSeconds.isFinite, cushionSeconds.isFinite else { return nil }
+
+        let offsetSeconds = cushionSeconds + (edgeSeconds - currentSeconds)
+
+        #if DEBUG
+        // Debug-only, rate-limited (once per 5 s while live) so the owner can
+        // validate the formula on a device: demo stream at liveLatency 18 s
+        // and 45 s. Compiled out of release builds entirely.
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastPublishedOffsetDiagnosticUptime >= 5 {
+            lastPublishedOffsetDiagnosticUptime = now
+            zlog("publishedLiveEdgeOffset diag: seekable.last.end=\(edgeSeconds)s currentTime=\(currentSeconds)s "
+                + "configuredTimeOffsetFromLive=\(CMTimeGetSeconds(configured))s (usable=\(configuredUsable)) "
+                + "recommendedTimeOffsetFromLive=\(CMTimeGetSeconds(recommended))s "
+                + "gap(end-current)=\(edgeSeconds - currentSeconds)s computed=\(offsetSeconds)s")
+        }
+        #endif
+
+        return Int64((offsetSeconds * 1000).rounded())
     }
 
     /// Config staleness fix: `newConfig`, when present, is the current
@@ -2389,7 +2466,8 @@ class MediaPlayerInstance: NSObject {
     private func notifyPositionChanged(
         position: Int64,
         positionBasis: String = "absolute",
-        liveEdgeOffsetMs: Int64? = nil
+        liveEdgeOffsetMs: Int64? = nil,
+        publishedLiveEdgeOffsetMs: Int64? = nil
     ) {
         var arguments: [String: Any] = [
             "playerId": playerId,
@@ -2398,6 +2476,10 @@ class MediaPlayerInstance: NSObject {
         ]
         if let liveEdgeOffsetMs = liveEdgeOffsetMs {
             arguments["liveEdgeOffset"] = Int(liveEdgeOffsetMs)
+        }
+        // Issue #120: omitted when unknowable, like `liveEdgeOffset`. Signed.
+        if let publishedLiveEdgeOffsetMs = publishedLiveEdgeOffsetMs {
+            arguments["publishedLiveEdgeOffset"] = Int(publishedLiveEdgeOffsetMs)
         }
         methodChannel.invokeMethod("onPositionChanged", arguments: arguments)
     }
