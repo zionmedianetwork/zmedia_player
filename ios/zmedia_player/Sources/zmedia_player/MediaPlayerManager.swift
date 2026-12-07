@@ -63,9 +63,49 @@ final class AudioSessionCoordinator {
     /// Requesters that are playing but muted/silent — they need the session
     /// alive (so they don't glitch if unmuted) but must not interrupt others.
     private var silentRequesters: Set<ObjectIdentifier> = []
-    private var sessionIsActive = false
 
-    private init() {}
+    /// Issue #160: every `AVAudioSession` call runs on this serial queue, not
+    /// the main thread. `setCategory`/`setActive` are synchronous IPC to
+    /// `mediaserverd` and measured ~110 ms per `play()` on an iPhone 11 Pro
+    /// Max; `AVAudioSession` is documented thread-safe. A SERIAL queue keeps
+    /// the call-order guarantee the main-queue hop used to give.
+    private let sessionQueue = DispatchQueue(
+        label: "com.zionmedianetwork.zmedia_player.audio-session",
+        qos: .userInitiated
+    )
+    /// The policy last applied to the session. Touched ONLY on `sessionQueue`.
+    private var appliedPolicy: Policy = .inactive
+
+    private init() {
+        // The OS deactivates the session itself on an interruption and
+        // rebuilds it after a media-services reset. Forget what we applied so
+        // the next request re-activates for real instead of being skipped as
+        // "already active" (issue #160's skip-if-unchanged).
+        let center = NotificationCenter.default
+        center.addObserver(
+            self,
+            selector: #selector(sessionWasRevokedByOS),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(sessionWasRevokedByOS),
+            name: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil
+        )
+    }
+
+    @objc private func sessionWasRevokedByOS(_ notification: Notification) {
+        if notification.name == AVAudioSession.interruptionNotification,
+           let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+           AVAudioSession.InterruptionType(rawValue: raw) == .ended {
+            return  // only `.began` revokes activation
+        }
+        sessionQueue.async { [weak self] in
+            self?.appliedPolicy = .inactive
+        }
+    }
 
     /// Registers (or updates) `owner`'s need for the shared audio session.
     /// Call this from `play()` and whenever audibility changes
@@ -80,10 +120,9 @@ final class AudioSessionCoordinator {
             silentRequesters.insert(id)
             audibleRequesters.remove(id)
         }
-        let snapshot = currentPolicy()
         lock.unlock()
 
-        apply(snapshot)
+        apply()
     }
 
     /// Removes `owner` from the requester set. Call from `pause()`, `stop()`
@@ -94,10 +133,9 @@ final class AudioSessionCoordinator {
         let id = ObjectIdentifier(owner)
         audibleRequesters.remove(id)
         silentRequesters.remove(id)
-        let snapshot = currentPolicy()
         lock.unlock()
 
-        apply(snapshot)
+        apply()
     }
 
     private enum Policy: Equatable {
@@ -117,42 +155,60 @@ final class AudioSessionCoordinator {
         }
     }
 
-    /// Performs the actual `AVAudioSession` mutation. Dispatched to the main
-    /// thread for consistency with the rest of this plugin's AVFoundation/UI
-    /// interactions; `AVAudioSession` itself is thread-safe but session
-    /// changes can trigger route/interruption side effects best observed
-    /// from a consistent thread.
-    private func apply(_ policy: Policy) {
-        DispatchQueue.main.async { [weak self] in
+    /// Brings the `AVAudioSession` in line with the requester set.
+    ///
+    /// Issue #160/#159: the policy is read when the block RUNS, not captured
+    /// when the request was made. A Shorts settle calls `pause(old)` then
+    /// `play(new)`; with snapshots that queued "deactivate" then "activate",
+    /// so the session was torn down (`setActive(false)`) under an `AVPlayer`
+    /// that had just been told to play, and rebuilt afterwards. Reading the
+    /// live set collapses the pair into one no-op. It also lets the
+    /// skip-if-unchanged check below drop the per-play `setCategory`/
+    /// `setActive` round-trip entirely.
+    private func apply() {
+        sessionQueue.async { [weak self] in
             guard let self = self else { return }
+            self.lock.lock()
+            let policy = self.currentPolicy()
+            self.lock.unlock()
+
             let audioSession = AVAudioSession.sharedInstance()
+            #if DEBUG
+            let startedAt = CFAbsoluteTimeGetCurrent()
+            defer {
+                zlog("AudioSessionCoordinator: apply(\(policy)) took "
+                    + "\(Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000)) ms")
+            }
+            #endif
 
             switch policy {
-            case .activeExclusive:
-                do {
-                    try audioSession.setCategory(.playback, mode: .moviePlayback)
-                    try audioSession.setActive(true)
-                    self.sessionIsActive = true
-                    zlog("AudioSessionCoordinator: Session active (exclusive)")
-                } catch {
-                    zlog("AudioSessionCoordinator: Failed to activate session (exclusive): \(error)")
+            case .activeExclusive, .activeMixWithOthers:
+                let options: AVAudioSession.CategoryOptions =
+                    policy == .activeMixWithOthers ? [.mixWithOthers] : []
+                // Other handlers (Pip/AirPlay/Notification) still set category
+                // hints, so compare the REAL category/mode/options, not just
+                // our own bookkeeping, before skipping.
+                if self.appliedPolicy == policy,
+                   audioSession.category == .playback,
+                   audioSession.mode == .moviePlayback,
+                   audioSession.categoryOptions == options {
+                    zlog("AudioSessionCoordinator: Session already active (\(policy)) - skipped")
+                    return
                 }
-
-            case .activeMixWithOthers:
                 do {
-                    try audioSession.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+                    try audioSession.setCategory(.playback, mode: .moviePlayback, options: options)
                     try audioSession.setActive(true)
-                    self.sessionIsActive = true
-                    zlog("AudioSessionCoordinator: Session active (mixWithOthers, muted/silent playback)")
+                    self.appliedPolicy = policy
+                    zlog("AudioSessionCoordinator: Session active (\(policy))")
                 } catch {
-                    zlog("AudioSessionCoordinator: Failed to activate session (mixWithOthers): \(error)")
+                    zlog("AudioSessionCoordinator: Failed to activate session (\(policy)): \(error)")
                 }
 
             case .inactive:
-                guard self.sessionIsActive else { return }
+                guard self.appliedPolicy != .inactive else { return }
                 do {
                     try audioSession.setActive(false, options: [.notifyOthersOnDeactivation])
-                    self.sessionIsActive = false
+                    self.appliedPolicy = .inactive
                     zlog("AudioSessionCoordinator: Session deactivated (no live requester) — notifying other apps")
                 } catch {
                     zlog("AudioSessionCoordinator: Failed to deactivate session: \(error)")
@@ -1289,6 +1345,15 @@ class MediaPlayerInstance: NSObject {
         // this instance is audible — but a muted/silent instance (e.g. an
         // autoplaying preview) will only request `.mixWithOthers`, so it does
         // not steal audio focus from another app (e.g. Spotify).
+        #if DEBUG
+        // Issue #160: how long the main thread is held by play(). Compiled
+        // out of release builds, like zlog itself.
+        let playStartedAt = CFAbsoluteTimeGetCurrent()
+        defer {
+            zlog("MediaPlayerInstance.play(): main-thread time "
+                + "\(Int((CFAbsoluteTimeGetCurrent() - playStartedAt) * 1000)) ms (playerId: \(playerId))")
+        }
+        #endif
         audioSessionRequested = true
         AudioSessionCoordinator.shared.requestActive(for: self, audible: isCurrentlyAudible())
 
