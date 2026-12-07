@@ -283,7 +283,11 @@ class MediaPlayerManager {
             guard let playerInstance = players[playerId] else {
                 throw MediaPlayerError.playerNotFound
             }
-            playerInstance.play()
+            // Issue #159: never report success for a play() that had no
+            // AVPlayer to act on.
+            guard playerInstance.play() else {
+                throw MediaPlayerError.playerNotFound
+            }
         }
     }
 
@@ -541,6 +545,15 @@ class MediaPlayerInstance: NSObject {
     /// since). Used so `setVolume`/`setMuted` know whether an audibility
     /// change should refresh the in-flight session request (B-05).
     private var audioSessionRequested = false
+
+    /// Issue #159: `true` from `play()` until something ends the intent
+    /// (`pause()`/`stop()`/`dispose()`/a new load). Lets the seek completion
+    /// and the post-play check tell "the host wants this playing but AVPlayer
+    /// is sitting at `.paused`" apart from a deliberate pause.
+    private var playIntentActive = false
+    /// Bumped by every `play()` and every intent-ending call, so a delayed
+    /// check scheduled by an older `play()` can recognise it is stale.
+    private var playIntentGeneration = 0
 
     /// Set on `AVAudioSession.interruptionNotification` `.began` to whatever
     /// this instance's play state was at that moment, so `.ended` can decide
@@ -993,6 +1006,9 @@ class MediaPlayerInstance: NSObject {
         // Issue #126: a new item invalidates any pending pause attribution
         // from the previous one.
         pauseWasHostInitiated = false
+        // Issue #159: a new item ends the previous item's play intent (an
+        // autoplay load re-arms it through play() below).
+        endPlayIntent()
 
         // Reset access log event counter for new media
         previousAccessLogEventCount = 0
@@ -1337,7 +1353,11 @@ class MediaPlayerInstance: NSObject {
         loadMediaItem(mediaItem: target, newConfig: newConfig)
     }
 
-    func play() {
+    /// Returns `false` only when there is no `AVPlayer` to act on (the
+    /// instance was disposed); the manager turns that into a channel error
+    /// rather than a silent success (issue #159).
+    @discardableResult
+    func play() -> Bool {
         // Request the shared audio session via AudioSessionCoordinator rather
         // than activating it directly (B-05). This still results in audio
         // playing with the ring/silent switch on and continuing in the
@@ -1357,7 +1377,10 @@ class MediaPlayerInstance: NSObject {
         audioSessionRequested = true
         AudioSessionCoordinator.shared.requestActive(for: self, audible: isCurrentlyAudible())
 
-        guard let player = avPlayer else { return }
+        guard let player = avPlayer else {
+            zlog("MediaPlayerInstance.play(): no AVPlayer (disposed) - reporting failure (playerId: \(playerId))")
+            return false
+        }
         // Playback is being (re)started -- the item is in progress again
         // (issue #79 -- see currentItemIsSpent).
         currentItemIsSpent = false
@@ -1366,6 +1389,18 @@ class MediaPlayerInstance: NSObject {
         // never let a stale host-initiated flag label a future, unrelated
         // pause as "user".
         pauseWasHostInitiated = false
+        applyPlayRequest(to: player)
+
+        // Issue #159: remember that playback is wanted, and check shortly
+        // that AVPlayer actually left `.paused`.
+        playIntentActive = true
+        playIntentGeneration += 1
+        schedulePlayVerification(generation: playIntentGeneration, attempt: 0)
+        return true
+    }
+
+    /// The AVPlayer half of `play()`, shared with the re-assertions below.
+    private func applyPlayRequest(to player: AVPlayer) {
         if #available(iOS 16.0, *) {
             player.defaultRate = requestedSpeed
             player.play()                      // plays at defaultRate
@@ -1376,6 +1411,56 @@ class MediaPlayerInstance: NSObject {
         }
     }
 
+    /// Issue #159: whether AVPlayer is at rest although the host asked it to
+    /// play, and nothing legitimate explains that. `.playing` and
+    /// `.waitingToPlayAtSpecifiedRate` are NOT stuck -- both already reach
+    /// Dart (`playing` / `buffering`) through `handleTimeControlStatusChange`.
+    private func isPlayRequestStranded(_ player: AVPlayer) -> Bool {
+        guard playIntentActive,
+              player.timeControlStatus == .paused,
+              !interruptionInProgress,
+              !currentItemPlayedToEnd,
+              let item = player.currentItem,
+              item.status != .failed,
+              player.status != .failed else { return false }
+        return true
+    }
+
+    /// Issue #159: `play()` used to be fire-and-forget. If AVPlayer stayed
+    /// `.paused` -- no `timeControlStatus` transition, so no KVO and no event
+    /// to Dart -- the channel call had still returned success and the host
+    /// saw nothing. After a short grace period, re-issue the request once
+    /// (this also re-requests the audio session), and if that fails too,
+    /// surface an error the host can see instead of staying silent.
+    private func schedulePlayVerification(generation: Int, attempt: Int) {
+        let delay: TimeInterval = attempt == 0 ? 0.4 : 1.0
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self,
+                  generation == self.playIntentGeneration,
+                  let player = self.avPlayer,
+                  self.isPlayRequestStranded(player) else { return }
+
+            if attempt == 0 {
+                zlog("MediaPlayerInstance: play() left AVPlayer paused after 400 ms "
+                    + "(item status \(player.currentItem?.status.rawValue ?? -1)) - re-issuing (playerId: \(self.playerId))")
+                self.audioSessionRequested = true
+                AudioSessionCoordinator.shared.requestActive(for: self, audible: self.isCurrentlyAudible())
+                self.applyPlayRequest(to: player)
+                self.schedulePlayVerification(generation: generation, attempt: 1)
+            } else {
+                zlog("MediaPlayerInstance: play() still not playing after re-issue - reporting error (playerId: \(self.playerId))")
+                self.playIntentActive = false
+                self.notifyError(error: "Playback did not start after play()")
+            }
+        }
+    }
+
+    /// Ends the play intent and invalidates any pending verification.
+    private func endPlayIntent() {
+        playIntentActive = false
+        playIntentGeneration += 1
+    }
+
     func pause() {
         // Issue #126: set BEFORE avPlayer.pause(), because the
         // timeControlStatus KVO callback that consumes this flag can be
@@ -1384,6 +1469,7 @@ class MediaPlayerInstance: NSObject {
         // no `reasonForPausing` -- so PlayerPauseReason.user is host-inferred
         // here, unlike Android where ExoPlayer reports it itself.
         pauseWasHostInitiated = true
+        endPlayIntent()
         avPlayer?.pause()
         // Explicit user/app pause — release the audio-session slot (B-05).
         // Deliberately NOT tied to timeControlStatus/rate transitions: a
@@ -1400,6 +1486,7 @@ class MediaPlayerInstance: NSObject {
         // synchronously) so the resulting transition is reported
         // unattributed rather than mislabelled "user".
         pauseWasHostInitiated = false
+        endPlayIntent()
         avPlayer?.pause()
         avPlayer?.seek(to: .zero)
         // Mirrors Android, where stop() clears ExoPlayer's media items and
@@ -1460,6 +1547,15 @@ class MediaPlayerInstance: NSObject {
             DispatchQueue.main.async {
                 guard let self = self, let player = self.avPlayer else { return }
                 self.emitPositionSnapshot(at: player.currentTime())
+                // Issue #159: a play() that arrived while this seek was in
+                // flight is applied now. AVPlayer normally resumes by
+                // itself; if it is nevertheless at rest while the host still
+                // wants playback, re-assert rather than leave it stranded.
+                if self.isPlayRequestStranded(player) {
+                    zlog("MediaPlayerInstance: seek completed with a pending play() and AVPlayer paused - re-applying play (playerId: \(self.playerId))")
+                    self.applyPlayRequest(to: player)
+                    return
+                }
                 // Issue #143: the seek left the ended item; report the
                 // resting state once, unless playback already resumed or the
                 // item ended again in the meantime.
@@ -1776,6 +1872,7 @@ class MediaPlayerInstance: NSObject {
     }
 
     func dispose() {
+        endPlayIntent()
         // Stop bandwidth monitoring
         stopBandwidthMonitoring()
 
@@ -1949,6 +2046,7 @@ class MediaPlayerInstance: NSObject {
             // report; treat anything that isn't explicitly "no item" as a
             // buffering condition worth surfacing, since the most common
             // case by far is network-driven stalling.
+            zlog("MediaPlayerInstance: waitingToPlayAtSpecifiedRate, reason: \(player.reasonForWaitingToPlay?.rawValue ?? "none") (playerId: \(playerId))")
             if player.reasonForWaitingToPlay == .noItemToPlay {
                 notifyStateChanged(state: "idle", isBuffering: false)
             } else {
@@ -2142,9 +2240,14 @@ class MediaPlayerInstance: NSObject {
             // Uses timeControlStatus (not `rate > 0`) for the same reason as
             // isPlaying(): a player that has been told to play but is still
             // buffering has rate == 0 yet is not "ready but not playing".
-            if let player = avPlayer, player.timeControlStatus != .paused {
+            if let player = avPlayer, player.timeControlStatus == .playing {
                 zlog("MediaPlayerInstance: Player is playing (rate: \(player.rate))")
                 notifyStateChanged(state: "playing", isBuffering: false)
+            } else if let player = avPlayer, player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                // Issue #159: asked to play but still waiting (e.g. to
+                // minimise stalling) is `buffering`, not `playing`.
+                zlog("MediaPlayerInstance: Player is waiting to play (reason: \(player.reasonForWaitingToPlay?.rawValue ?? "none"))")
+                notifyStateChanged(state: "buffering", isBuffering: true)
             } else {
                 zlog("MediaPlayerInstance: Player is ready but not playing")
                 notifyStateChanged(state: "ready", isBuffering: false)
