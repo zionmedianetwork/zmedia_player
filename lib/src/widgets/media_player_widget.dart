@@ -649,14 +649,13 @@ class _MediaPlayerWidgetState extends State<MediaPlayerWidget>
       });
     }
 
-    // In landscape mode, prioritize video display
-    if (isLandscape && widget.expandToFill) {
-      return Container(
-        color: widget.backgroundColor,
-        child: _buildPlayerContent(),
-      );
-    }
-
+    // The tree above the platform view must have the same shape in every
+    // orientation (issue #161). A landscape-only wrapper here (it used to be a
+    // redundant `Container(color: backgroundColor)` -- _buildPlayerContent
+    // already paints backgroundColor) changes the subtree depth on a rotation,
+    // and with no GlobalKey on it Flutter unmounts the UiKitView /
+    // PlatformViewLink and creates a new native view, which on iOS/Android
+    // unbinds the other live host of the same playerId.
     return _buildPlayerContent();
   }
 
@@ -749,9 +748,13 @@ class _MediaPlayerWidgetState extends State<MediaPlayerWidget>
     return LayoutBuilder(
       builder: (context, constraints) {
         if (_constraintsAreDefinite(constraints)) {
-          // Intended usage: fill exactly, unchanged.
+          // Intended usage: fill exactly. A SizedBox with no width/height
+          // passes the incoming constraints through untouched; it is kept (not
+          // returning `content` bare) so the subtree depth does not change
+          // when a rotation flips between definite and collapsible
+          // constraints (issue #161).
           _reportedCollapsibleConstraints = false;
-          return content;
+          return SizedBox(child: content);
         }
 
         final aspectRatio = _getVideoAspectRatio();
