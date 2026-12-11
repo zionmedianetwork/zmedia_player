@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-11
+
 ### Fixed
 - **`MediaConfig.bufferConfig` now reaches the native player.** `_configToMap` never sent it, so
   Android always built ExoPlayer's `LoadControl` with the defaults (2.5 s of media before playback
