@@ -18,6 +18,8 @@ For the architecture narrative and contributor workflow, see [`CLAUDE.md`](CLAUD
 
 **Consuming apps must not declare ExoPlayer 2 themselves.** Media3 replaced ExoPlayer 2 in v0.3.0; with both on the classpath `androidx.media3.ui.PlayerView` can fail to construct with a `ClassCastException` on `AspectRatioFrameLayout`, which presents as audio playing with no video — latent and non-deterministic, since it depends on which class dependency resolution picks. Documented in [getting-started.md](docs/api-reference/getting-started.md#exoplayer-2-on-the-classpath) (issue #108).
 
+**Android R8 rules are minimal.** `android/consumer-rules.pro` (shipped to every app) keeps only `CastOptionsProvider`'s constructor (named by the app's manifest meta-data, instantiated by the Cast SDK via reflection) and `SourceFile,LineNumberTable`; never add blanket `-keep`/`-keepnames` rules or app-wide options there (a previous `-keepnames class * { *; }` held a host app at 5% obfuscation). The package does not strip `Log.d/v/i` any more; the app must (see [getting-started.md](docs/api-reference/getting-started.md#android-release-builds-r8--obfuscation)). If you add a reflective lookup by class-name string, add its rule there and say why.
+
 ---
 
 ## Minimal working example

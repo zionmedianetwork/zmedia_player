@@ -191,6 +191,9 @@ See the [root README](../README.md) for the current released version.
   if your app declares ExoPlayer 2 itself, remove it — both on the classpath can break
   video rendering. See
   [ExoPlayer 2 on the classpath](api-reference/getting-started.md#exoplayer-2-on-the-classpath).
+  Release builds: the package ships a minimal `consumer-rules.pro` and no longer forces global R8
+  options on your app (it used to keep every class name and strip `Log.d/v/i`); see
+  [Android release builds](api-reference/getting-started.md#android-release-builds-r8--obfuscation).
 
 ---
 
