@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-11
+
 ### Changed
 - **Android: the consumer R8 rules are now minimal, so host apps can obfuscate again.** The shipped
   `android/proguard-rules.pro` (a `consumerProguardFiles` entry, merged into every app) held
