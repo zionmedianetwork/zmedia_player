@@ -136,10 +136,10 @@ class BufferingHandler {
                 return createDefaultLoadControl()
             }
 
-            val minBufferMs = config["minBufferMs"] as? Int ?: DEFAULT_MIN_BUFFER_MS
-            val maxBufferMs = config["maxBufferMs"] as? Int ?: DEFAULT_MAX_BUFFER_MS
-            val targetBufferMs = config["targetBufferMs"] as? Int ?: DEFAULT_TARGET_BUFFER_MS
-            val rebufferMs = config["rebufferMs"] as? Int ?: DEFAULT_REBUFFER_MS
+            val minBufferMs = (config["minBufferMs"] as? Number)?.toInt() ?: DEFAULT_MIN_BUFFER_MS
+            val maxBufferMs = (config["maxBufferMs"] as? Number)?.toInt() ?: DEFAULT_MAX_BUFFER_MS
+            val targetBufferMs = (config["targetBufferMs"] as? Number)?.toInt() ?: DEFAULT_TARGET_BUFFER_MS
+            val rebufferMs = (config["rebufferMs"] as? Number)?.toInt() ?: DEFAULT_REBUFFER_MS
 
             return createLoadControl(
                 minBufferMs = minBufferMs,

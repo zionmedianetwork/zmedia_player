@@ -3644,6 +3644,13 @@ class MediaPlayer {
     }
   }
 
+  static Map<String, dynamic> _bufferConfigToMap(BufferConfig b) => {
+        'minBufferMs': b.minBufferDuration.inMilliseconds,
+        'maxBufferMs': b.maxBufferDuration.inMilliseconds,
+        'targetBufferMs': b.targetBufferDuration.inMilliseconds,
+        'rebufferMs': b.rebufferDuration.inMilliseconds,
+      };
+
   /// Convert MediaConfig to Map for platform communication
   Map<String, dynamic> _configToMap(MediaConfig config) {
     return {
@@ -3682,6 +3689,18 @@ class MediaPlayer {
       // config is ever cross-applied to the other format.
       // See StreamingConfig/HlsConfig/DashConfig's dartdocs
       // for exactly which fields each platform actually reads.
+      // Read ONCE, when the native player is created (initialize): Android
+      // builds ExoPlayer's LoadControl from it in `initializeExoPlayer()`, so
+      // a later `updateConfig` does not change it. Omitted when null so every
+      // host that never sets it keeps the native defaults exactly.
+      // Key mapping (Dart BufferConfig -> native key -> ExoPlayer):
+      //   minBufferDuration    -> minBufferMs    -> bufferForPlaybackMs
+      //   maxBufferDuration    -> maxBufferMs    -> maxBufferMs
+      //   targetBufferDuration -> targetBufferMs -> minBufferMs
+      //   rebufferDuration     -> rebufferMs     -> bufferForPlaybackAfterRebufferMs
+      // iOS reads only `targetBufferMs` (AVPlayerItem.preferredForwardBufferDuration).
+      if (config.bufferConfig != null)
+        'bufferConfig': _bufferConfigToMap(config.bufferConfig!),
       if (config.hlsConfig != null) 'hlsConfig': config.hlsConfig!.toMap(),
       if (config.dashConfig != null) 'dashConfig': config.dashConfig!.toMap(),
     };
