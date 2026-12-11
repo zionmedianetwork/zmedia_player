@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`MediaConfig.bufferConfig` now reaches the native player.** `_configToMap` never sent it, so
+  Android always built ExoPlayer's `LoadControl` with the defaults (2.5 s of media before playback
+  starts) whatever the host set. It is now sent on `initialize` as `bufferConfig` with the native
+  keys `minBufferMs` (start), `maxBufferMs`, `targetBufferMs` and `rebufferMs`, and omitted when
+  unset, so hosts that do not set it keep today's behaviour. Android reads the values as any
+  `Number`. On iOS only `targetBufferMs` is used (`preferredForwardBufferDuration`).
+
 ## [0.6.4] - 2026-12-11
 
 ### Changed
