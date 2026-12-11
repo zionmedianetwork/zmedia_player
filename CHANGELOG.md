@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keys `minBufferMs` (start), `maxBufferMs`, `targetBufferMs` and `rebufferMs`, and omitted when
   unset, so hosts that do not set it keep today's behaviour. Android reads the values as any
   `Number`. On iOS only `targetBufferMs` is used (`preferredForwardBufferDuration`).
+- **Android: the player view no longer keeps the screen on while paused.** `MediaPlayerView` set
+  `keepScreenOn = true` unconditionally for as long as it existed, so a paused video pinned the
+  display awake past the system timeout. It now follows `ExoPlayer.isPlaying` (via
+  `onIsPlayingChanged`), is correct for a view created on an already-playing player, and clears when
+  the player is detached or the view is disposed. The listener is removed on detach/dispose.
 
 ## [0.6.4] - 2026-12-11
 

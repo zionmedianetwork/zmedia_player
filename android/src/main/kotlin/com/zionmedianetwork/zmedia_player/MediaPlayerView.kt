@@ -3,6 +3,7 @@ package com.zionmedianetwork.zmedia_player
 import android.content.Context
 import android.view.LayoutInflater
 import android.view.View
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -44,7 +45,6 @@ class MediaPlayerView(
 
             // Ensure view is visible and properly configured
             setBackgroundColor(android.graphics.Color.BLACK)
-            setKeepScreenOn(true)
 
             // Force the video surface to be visible
             useArtwork = false
@@ -60,10 +60,41 @@ class MediaPlayerView(
             }
         }
 
+    // The screen is held awake only while the attached player is actually
+    // playing; paused / ended / idle / error / detached all release it.
+    private var observedPlayer: ExoPlayer? = null
+
+    private val keepScreenOnListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            applyKeepScreenOn()
+        }
+    }
+
+    private fun applyKeepScreenOn() {
+        playerView.keepScreenOn =
+            KeepScreenOnPolicy.shouldKeepScreenOn(observedPlayer?.isPlaying == true, observedPlayer != null)
+    }
+
+    private fun observe(player: ExoPlayer?) {
+        if (observedPlayer !== player) {
+            observedPlayer?.removeListener(keepScreenOnListener)
+            observedPlayer = player
+            player?.addListener(keepScreenOnListener)
+        }
+        applyKeepScreenOn()
+    }
+
+    init {
+        // Covers a view created for a player that is already playing
+        // (fullscreen handoff, re-attach after #162).
+        observe(playerView.player as? ExoPlayer)
+    }
+
     // Allow setting the player later if it was null during construction
     fun setPlayer(player: ExoPlayer?) {
         android.util.Log.d("MediaPlayerView", "setPlayer called, player: ${player != null}")
         playerView.player = player
+        observe(player)
     }
 
     override fun getView(): View {
@@ -88,7 +119,7 @@ class MediaPlayerView(
             // Detach the shared ExoPlayer so it stops driving this view's
             // TextureView surface, then stop holding the screen awake.
             playerView.player = null
-            playerView.keepScreenOn = false
+            observe(null)
             playerView.removeCallbacks(null)
 
             // Detach from the parent so the backing TextureView is destroyed and
@@ -123,4 +154,9 @@ class MediaPlayerView(
         }
         playerView.resizeMode = resizeMode
     }
+}
+
+/** Pure decision for the view's keepScreenOn flag. */
+internal object KeepScreenOnPolicy {
+    fun shouldKeepScreenOn(isPlaying: Boolean, attached: Boolean): Boolean = attached && isPlaying
 }
