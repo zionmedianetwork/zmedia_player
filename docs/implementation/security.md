@@ -144,11 +144,19 @@ debugPrint('DRM: License acquisition failed');
 </application>
 ```
 
-**ProGuard Rules:**
+**ProGuard/R8 rules:** DRM needs no keep rules of its own (Media3 ships the ones it needs, and
+`DrmHandler` is referenced directly). The package's `android/consumer-rules.pro` is intentionally
+minimal; see
+[Android release builds](../api-reference/getting-started.md#android-release-builds-r8--obfuscation).
+Because the plugin's debug/info logs can contain URLs with tokens, the **app** must strip
+`Log.d/v/i` in release builds (rule in that section) — the package no longer does it for you.
 ```proguard
-# Keep DRM classes
--keep class androidx.media3.exoplayer.drm.** { *; }
--keep class com.zionmedianetwork.zmedia_player.DrmHandler { *; }
+# In the app's android/app/proguard-rules.pro (H-03)
+-assumenosideeffects class android.util.Log {
+    public static *** d(...);
+    public static *** v(...);
+    public static *** i(...);
+}
 ```
 
 **Status:** Pass Fail N/A

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Android: the consumer R8 rules are now minimal, so host apps can obfuscate again.** The shipped
+  `android/proguard-rules.pro` (a `consumerProguardFiles` entry, merged into every app) held
+  `-keepnames class * { *; }`, which stopped R8 renaming any class in the whole app, plus blanket
+  `-keep` rules for `androidx.**`, `io.flutter.**`, `androidx.media3.**`, `com.google.android.gms.cast.**`,
+  `okhttp3.**`, `android.media.*` and `com.google.android.play.core.**`, and app-wide options
+  (`-dontpreverify`, `-optimizations`, `-optimizationpasses 5`, `-allowaccessmodification`,
+  `-printmapping`). A reference app measured 5.0% of classes and 6.5% of methods renamed
+  (Google Play Console: "DEX code optimization below threshold, obfuscation 9%"). The file is now
+  `android/consumer-rules.pro` and holds only what R8 cannot see: a keep for
+  `CastOptionsProvider`'s constructor (named by a manifest meta-data string and instantiated by the
+  Cast SDK through reflection) and `-keepattributes SourceFile,LineNumberTable`. Everything else is
+  covered by rules the libraries ship (Media3, Cast, OkHttp, coroutines, Tink, Flutter) or that AAPT2
+  generates from the merged manifest and layouts (the four receivers, the player layout). The
+  module's own `minifyEnabled`/`proguardFiles` are gone too: a library's own R8 pass does not change
+  what the app receives. See `getting-started.md#android-release-builds-r8--obfuscation`.
+  **Action for apps:** if you relied on the package stripping `Log.d/v/i` (H-03: those lines can carry
+  signed URLs), add the `-assumenosideeffects class android.util.Log { d; v; i }` rule from that section
+  to your own `proguard-rules.pro`. The `errorType` field of `onNativeError` is the runtime class name
+  and is therefore obfuscated in an obfuscated app; nothing in the package reads it.
+
 ## [0.6.3] - 2026-12-07
 
 ### Fixed

@@ -62,14 +62,13 @@ android {
         minSdkVersion 23
     }
 
+    // Shrinking/obfuscation is the host app's job (the app runs R8 over this
+    // module's classes). The only thing this module contributes is the minimal
+    // consumer-rules.pro below; minifying the library itself would not change
+    // what the app receives. See consumer-rules.pro for what is kept and why.
     buildTypes {
         release {
-            minifyEnabled true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            consumerProguardFiles 'proguard-rules.pro'
-        }
-        debug {
-            minifyEnabled false
+            consumerProguardFiles 'consumer-rules.pro'
         }
     }
 
